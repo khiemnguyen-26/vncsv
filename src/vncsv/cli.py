@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import sys
 
 from . import __version__
@@ -56,6 +57,6 @@ def main(argv: list[str] | None = None) -> int:
         _print(fix_file(args.input, args.output, delimiter=delimiter, excel=args.excel,
                         overwrite=args.force, **options))
         return 0
-    except (OSError, UnicodeError, ValueError, TypeError) as error:
+    except (OSError, UnicodeError, ValueError, TypeError, csv.Error) as error:
         print(f"vncsv: {error}", file=sys.stderr)
         return 2

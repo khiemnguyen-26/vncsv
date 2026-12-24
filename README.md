@@ -46,8 +46,13 @@ rows, report = clean_rows(rows)
 `1.234` can be 1234 or 1.234, and `01/02/2024` can be 1 February or 2 January. vncsv looks at
 the whole column for evidence, such as `7,5` or `25/12/2024`. Without any, it leaves the column
 alone and prints a warning. If you know the data is Vietnamese, pass `--assume-vn`.
+A dong sign is evidence too: `1.234 đ` is read as 1234.
 
-Columns with leading zeros (phone numbers, ID numbers) are never treated as numbers.
+Columns with leading zeros (phone numbers, ID numbers) are never treated as numbers. Cells such
+as `N/A` and `-` are ignored, but any other text in a number or date column stops the conversion
+of that column, with a warning when most of its cells would have been converted.
+
+Title lines above the header (`BÁO CÁO DOANH THU`) are kept as they are.
 
 Text encoding is detected by trying each conversion and counting how many words become
 well-formed Vietnamese syllables.
@@ -59,6 +64,10 @@ well-formed Vietnamese syllables.
 - TCVN3 stores no toned capitals. `Hµ NéI` becomes `HÀ NỘI`, but a lone `Hµ` becomes `Hà`.
   Text typed in all-capital fonts such as .VnTimeH comes out in lowercase.
 - A few TCVN3 and VNI words are also valid Unicode words, so review the output of important data.
+- These are left unchanged: dates with a time or a two-digit year, percentages, numbers grouped
+  with spaces, and currencies other than the dong.
+- Foreign words in a TCVN3 or VNI file are ambiguous. Most are kept, with a warning, but a few
+  short ones are converted by mistake (`thaï` becomes `thaù`).
 - Files are read into memory. `.xlsx` is not supported; export to CSV first.
 
 ## Contributing

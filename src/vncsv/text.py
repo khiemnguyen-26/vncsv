@@ -49,7 +49,11 @@ def from_tcvn3(text: str) -> str:
     """
     words = _WORD.findall(text)
     plain = [re.sub(r"[^A-Za-z]", "", w) for w in words]
-    capital = [len(p) > 1 and p.isupper() and not w.isascii() for w, p in zip(words, plain)]
+    # A word such as "§KKD" (ĐKKD) has nothing to restore, so it says nothing about the rest.
+    capital = [
+        len(p) > 1 and p.isupper() and not w.translate(_TCVN3).isupper()
+        for w, p in zip(words, plain)
+    ]
     shouting = any(capital) and not any(re.search("[a-z]", p) for p in plain)
     flags = iter([c or (shouting and p.isupper()) for c, p in zip(capital, plain)])
 
@@ -94,39 +98,55 @@ i ia ich im in inh ip it iu iêc iêm iên iêng iêp iêt iêu
 o oa oac oach oai oam oan oang oanh oao oap oat oay oăc oăm oăn oăng oăt oc oe oen oeo oet
 oi om on ong op ot ooc oong ô ôc ôi ôm ôn ông ôp ôt ơ ơi ơm ơn ơp ơt
 u ua uc ui um un ung up ut uân uâng uât uây uê uêch uênh uêt uy uya uych uyên uyêt uynh uyt uyu
-uơ uôc uôi uôm uôn uông uôt ư ưa ưc ưi ưng ưt ưu ươc ươi ươm ươn ương ươp ươt ươu
+uơ uôc uôi uôm uôn uông uôt uyp ư ưa ưc ưi ưm ưng ưt ưu ươc ươi ươm ươn ương ươp ươt ươu
 y yêm yên yêng yêt yêu ych ynh yt
 """.split()
 _SYLLABLE = re.compile(f"(?:{'|'.join(_ONSETS)})?(?:{'|'.join(_RIMES)})")
+# Spellings found in place names (Đắk Lắk, Krông Búk) and abbreviations (ĐVT, QĐ). They are
+# too loose to detect an encoding with, but fine for cells of a file already known to be legacy.
+_PLACE = re.compile(
+    f"(?:{'|'.join(_ONSETS)}|br|bl|dr|gr|kr|pl)?(?:{'|'.join(_RIMES)}|[aăâeêioôơuư]k)"
+)
+_ABBREVIATION = re.compile("[bcdghklmnpqrstvx]*đ[bcdđghklmnpqrstvx]*")
 _TONES = "\u0300\u0301\u0303\u0309\u0323"
 
 
-def is_syllable(word: str) -> bool:
-    """Whether a word is a well-formed Vietnamese syllable (not whether it exists)."""
+def is_syllable(word: str, loose: bool = False) -> bool:
+    """Whether a word is a well-formed Vietnamese syllable (not whether it exists).
+
+    With loose, also accept place names such as Đắk and abbreviations such as ĐVT.
+    """
     marks = unicodedata.normalize("NFD", word.lower())
     tones = [c for c in marks if c in _TONES]
     bare = unicodedata.normalize("NFC", "".join(c for c in marks if c not in _TONES))
-    if len(tones) > 1 or not _SYLLABLE.fullmatch(bare):
+    if loose and not tones and _ABBREVIATION.fullmatch(bare):
+        return True
+    if len(tones) > 1 or not (_PLACE if loose else _SYLLABLE).fullmatch(bare):
         return False
     # Syllables that end in a stop only take the sắc or nặng tone.
-    return not bare.endswith(("p", "t", "c", "ch")) or tones in (["\u0301"], ["\u0323"])
+    return not bare.endswith(("p", "t", "c", "ch", "k")) or tones in (["\u0301"], ["\u0323"])
 
 
-def _score(texts: Iterable[str]) -> tuple[int, int]:
+def _score(texts: Iterable[str], loose: bool = False) -> tuple[int, int]:
     good = total = 0
     for text in texts:
         text = re.sub("[\u2010-\u2027\u00a0]", " ", unicodedata.normalize("NFC", text))
         for word in _WORD.findall(text):
             if not word.isascii():
                 total += 1
-                good += is_syllable(word)
+                good += is_syllable(word, loose)
     return good, total
 
 
-def share_valid(texts: Iterable[str]) -> float:
+def share_valid(texts: Iterable[str], loose: bool = False) -> float:
     """Share of words with non-ASCII characters that are well-formed syllables."""
-    good, total = _score(texts)
+    good, total = _score(texts, loose)
     return good / total if total else 0.0
+
+
+def is_unicode(text: str) -> bool:
+    """Whether a text has Vietnamese letters that TCVN3, VNI and mojibake never contain."""
+    return re.search("[ĂăĐđĨĩŨũƠơƯưẠ-ỹ]", unicodedata.normalize("NFC", text)) is not None
 
 
 def detect(texts: Iterable[str]) -> str:
@@ -134,7 +154,10 @@ def detect(texts: Iterable[str]) -> str:
     sample = list(dict.fromkeys(t for t in texts if not t.isascii()))[:5000]
     best, best_share = "unicode", share_valid(sample) + 0.2
     for name, convert in CONVERTERS.items():
-        good, total = _score(map(convert, sample))
+        converted = [text if is_unicode(text) else convert(text) for text in sample]
+        good, total = _score(converted)
+        # Abbreviations and place names are no evidence either way.
+        total -= _score(converted, loose=True)[0] - good
         # Fewer than three good words is too little evidence to rewrite a file.
         if good >= 3 and good / total >= 0.6 and good / total > best_share:
             best, best_share = name, good / total
@@ -143,10 +166,10 @@ def detect(texts: Iterable[str]) -> str:
 
 def convert_cell(text: str, kind: str) -> str:
     """Convert one cell, leaving it alone when the result would not look Vietnamese."""
-    if kind == "unicode" or text.isascii():
+    if kind == "unicode" or text.isascii() or is_unicode(text):
         return text
     out = CONVERTERS[kind](text)
-    if out == text:
-        return text
-    after = share_valid([out])
-    return out if after > 0 and after >= share_valid([text]) else text
+    if out == text or kind == "mojibake":  # text that decodes as strict UTF-8 is no accident
+        return out
+    after = share_valid([out], loose=True)
+    return out if after > 0 and after >= share_valid([text], loose=True) else text

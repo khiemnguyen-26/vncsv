@@ -1,3 +1,4 @@
+import csv
 import unicodedata
 
 import pytest
@@ -86,7 +87,6 @@ def test_unicode_and_foreign_cells_survive_in_a_legacy_file():
     (["012.345.678"], ["012.345.678"], ""),
     (["0912345678"], ["0912345678"], ""),
     (["1", "2"], ["1", "2"], ""),
-    (["1.234,5", "n/a"], ["1.234,5", "n/a"], ""),
 ])
 def test_numbers(values, expected, status):
     assert fix_numbers(values) == (expected, status)
@@ -160,3 +160,99 @@ def test_empty_and_ragged(tmp_path):
     assert main(["check", str(empty)]) == 0
     rows = [["a", "b"], ["1"], [], ["2", "3", "4,5"]]
     assert clean_rows(rows)[0] == [["a", "b"], ["1"], [], ["2", "3", "4.5"]]
+
+
+# Regressions found by the 0.1.0 test pass.
+
+INVOICE = "STT;Tên hàng;ĐVT;SĐT;Tỉnh;Số ĐKKD;QĐ-UBND;VNĐ\n" \
+    "1;Bút bi;Hộp;0900000001;Đắk Lắk;A1;x;5\n2;Thước kẻ;Cái;0900000002;Krông Búk;A2;y;6\n"
+
+
+@pytest.mark.parametrize("encode", [to_tcvn3, to_vni, lambda s: s.encode().decode("latin-1")])
+def test_abbreviations_and_place_names(tmp_path, encode):
+    source, target = tmp_path / "in.csv", tmp_path / "out.csv"
+    source.write_text(encode(INVOICE), encoding="utf-8")
+    fix_file(source, target)
+    assert target.read_text(encoding="utf-8") == INVOICE.replace(";", ",")
+
+
+def test_tcvn3_capitals_ignore_abbreviations():
+    assert from_tcvn3("Sè §KKD") == "Số ĐKKD"
+    assert from_tcvn3("§ÞA CHØ") == "ĐỊA CHỈ"
+
+
+def test_unconverted_cells_are_reported():
+    rows = [["a"], *[[to_tcvn3(w)] for w in WORDS], ["RÐunion"]]
+    out, report = clean_rows(rows)
+    assert out[-1] == ["RÐunion"]
+    assert "1 cell(s)" in report.warnings[0] and "RÐunion" in report.warnings[0]
+
+
+def test_unicode_cells_are_never_converted():
+    rows = [["a"], *[[to_tcvn3(w)] for w in WORDS], ["ờ đó"], ["Đã có"]]
+    out, report = clean_rows(rows)
+    assert out[-2:] == [["ờ đó"], ["Đã có"]]
+    assert not report.warnings
+
+
+def test_mojibake_in_foreign_words():
+    rows = [[w.encode().decode("cp1252", "replace")] for w in ["Curaçao", "1979–2007"]]
+    out, _ = clean_rows(rows, header=False, text="mojibake")
+    assert out == [["Curaçao"], ["1979–2007"]]
+
+
+@pytest.mark.parametrize("content, expected", [
+    ("Giá (VND, nghìn);SL\n1,5;3\n2,5;4\n", [["Giá (VND, nghìn)", "SL"], ["1.5", "3"], ["2.5", "4"]]),
+    ("BÁO CÁO\n\nTên;Giá\nA;1.234,5\n", [["BÁO CÁO"], [], ["Tên", "Giá"], ["A", "1234.5"]]),
+    ("BÁO CÁO;\nTên;Giá\nA;1.234,5\n", [["BÁO CÁO", ""], ["Tên", "Giá"], ["A", "1234.5"]]),
+    ("BÁO CÁO\na,b,c\n1,2,3\n", [["BÁO CÁO"], ["a", "b", "c"], ["1", "2", "3"]]),
+    ("giá\n1,5\n2,5\n", [["giá"], ["1.5"], ["2.5"]]),
+    ("địa chỉ\n12 Lê Lợi, Quận 1\n5 Hai Bà Trưng, Huế\n",
+     [["địa chỉ"], ["12 Lê Lợi, Quận 1"], ["5 Hai Bà Trưng, Huế"]]),
+    ("BÁO CÁO\nTên,Giá\nBút,5\n", [["BÁO CÁO"], ["Tên", "Giá"], ["Bút", "5"]]),
+    ("a;\n1,5;2,5\n", [["a", ""], ["1.5", "2.5"]]),
+    ("sep=;\na;b\n1,5;2\n", [["a", "b"], ["1.5", "2"]]),
+    ("tên,nhãn\nA,x;y\nB,z\n", [["tên", "nhãn"], ["A", "x;y"], ["B", "z"]]),
+])
+def test_layouts(tmp_path, content, expected):
+    source = tmp_path / "in.csv"
+    source.write_text(content, encoding="utf-8")
+    assert clean_rows(read_rows(source)[0])[0] == expected
+
+
+def test_long_field(tmp_path):
+    source, target = tmp_path / "in.csv", tmp_path / "out.csv"
+    source.write_text("a,b\n1," + "x" * 200_000 + "\n")
+    limit = csv.field_size_limit()
+    assert main(["fix", str(source), str(target)]) == 0
+    assert target.read_text() == source.read_text()
+    assert csv.field_size_limit() == limit
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_utf16_without_bom(tmp_path, encoding):
+    source = tmp_path / "in.csv"
+    source.write_bytes("Tên;Giá\nHuế;1,5\n".encode(encoding))
+    assert read_rows(source) == ([["Tên", "Giá"], ["Huế", "1,5"]], encoding)
+
+
+@pytest.mark.parametrize("values, expected, status", [
+    (["1.234,5", "N/A", "-", ""], ["1234.5", "N/A", "-", ""], "converted"),
+    (["1.234 đ", "5.000 đ"], ["1234", "5000"], "converted"),
+    (["1,234 VND"], ["1234"], "converted"),
+    (["1.234 đ", "5,000 đ"], ["1.234 đ", "5,000 đ"], "ambiguous"),
+    (["192.168.100.200"], ["192.168.100.200"], "identifier"),
+    (["84.912.345.678"], ["84.912.345.678"], "identifier"),
+    (["100.000.000.000"], ["100000000000"], "converted"),
+    (["1.234,5", "2,5", "hết"], ["1.234,5", "2,5", "hết"], "mixed"),
+    (["1.234.567", "2.5"], ["1.234.567", "2.5"], "mixed"),
+    (["1", "2", "hết"], ["1", "2", "hết"], ""),
+    (["1.5", "2.5", "hết"], ["1.5", "2.5", "hết"], ""),
+])
+def test_number_regressions(values, expected, status):
+    assert fix_numbers(values) == (expected, status)
+
+
+def test_date_regressions():
+    assert fix_dates(["25/12/2024", "n/a"]) == (["2024-12-25", "n/a"], "converted")
+    assert fix_dates(["25/12/2024", "26/12/2024", "mai"])[1] == "mixed"
