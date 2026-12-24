@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vncsv"
+version = "0.1.0"
+description = "Clean Vietnamese CSV files: TCVN3/VNI fonts, broken encodings, numbers and dates"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["vietnamese", "csv", "tcvn3", "vni", "encoding", "data-cleaning"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+vncsv = "vncsv.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
